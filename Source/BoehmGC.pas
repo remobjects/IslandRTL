@@ -136,10 +136,18 @@ type
       {$IF DARWIN}
       GC_set_pages_executable(0);
       {$ENDIF}
-      {$IF ISLAND_PACKAGE_RUNTIME AND WINDOWS}
+      {$IF WINDOWS}
+      {$IF ISLAND_PACKAGE_RUNTIME}
       // BDWGC's detached parallel markers cannot be joined before unloading a
       // package. Keep marking on the collecting thread; user threads remain supported.
-      SetPackageMarkers(1);
+      SetMarkers(1);
+      {$ELSE}
+      // DLL constructors hold the loader lock. Starting marker threads here
+      // waits for threads that cannot start until DLL initialization returns.
+      // Only the creator reaches LocalGC; joining an existing GC changes nothing.
+      if DllProcessAttaching then
+        SetMarkers(1);
+      {$ENDIF}
       {$ENDIF}
       GC_init;
       {$IFNDEF WEBASSEMBLY}
@@ -157,9 +165,9 @@ type
       fSharedMemory.unsetfinalizer := @UnsetFinalizer;
     end;
 
-    {$IF ISLAND_PACKAGE_RUNTIME AND WINDOWS}
+    {$IF WINDOWS}
     [SymbolName('GC_set_markers_count')]
-    class method SetPackageMarkers(aCount: Cardinal); private; external;
+    class method SetMarkers(aCount: Cardinal); private; external;
     {$ENDIF}
 
     {$IFDEF WINDOWS}class var fMapping: rtl.HANDLE;{$ENDIF}

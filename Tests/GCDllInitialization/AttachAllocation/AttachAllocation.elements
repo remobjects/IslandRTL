@@ -1,0 +1,16 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" DefaultTargets="Build" ToolsVersion="4.0">
+  <PropertyGroup>
+    <ProjectGuid>{E8050C7F-8F22-43EA-A772-E9DF129E4903}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <AssemblyName>AttachAllocation</AssemblyName>
+    <Configuration>Release</Configuration>
+    <Architecture>i386</Architecture>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="gc" />
+    <Reference Include="rtl" />
+    <Reference Include="Island" />
+    <Compile Include="Probe.pas" />
+  </ItemGroup>
+  <Import Project="$(MSBuildExtensionsPath)\RemObjects Software\Elements\RemObjects.Elements.Island.Windows.targets" />
+</Project>

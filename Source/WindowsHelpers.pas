@@ -997,6 +997,7 @@ var
   [SymbolName('__guard_longjmp_table')] var __guard_longjmp_table: Integer; external;
   [SymbolName('__guard_longjmp_count')] var __guard_longjmp_count: Integer; external;
   [Used]var ModuleIsLib: Boolean := false;
+  var DllProcessAttaching: Boolean := false;
   [Used]var MainThreadId := Thread.CurrentThreadID;
 
 [SymbolName('__elements_tls_callback_method'), Used, CallingConvention(CallingConvention.Stdcall)]
@@ -2637,12 +2638,16 @@ begin
   ExternalCalls.fModuleHandle := aModule;
   ModuleIsLib := true;
   if aReason = rtl.DLL_PROCESS_ATTACH then
-    InitCtors;
+    DllProcessAttaching := true;
 
   try
+    if aReason = rtl.DLL_PROCESS_ATTACH then
+      InitCtors;
     if lMain^ = nil then exit true;
     exit lMain^(aModule, aReason, aReserved);
   finally
+    if aReason = rtl.DLL_PROCESS_ATTACH then
+      DllProcessAttaching := false;
     if (aReason = rtl.DLL_PROCESS_DETACH) then begin
       FiniCtors;
       while ExternalCalls.atexitlist <> nil do begin
