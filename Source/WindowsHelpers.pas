@@ -2457,6 +2457,15 @@ begin
               result := 0;
               CallCatch(tb, ht, arec, EstablisherFrame, context, dispatcher, exo);
             end;
+            {$ELSEIF ARM64EC}
+            // EC uses ARM64 unwind metadata. Recover the parent x29 from its
+            // nonvolatile register snapshot, as catch/cleanup funclets do;
+            // interpreting this entry as x64 UNWIND_INFO reads an invalid RVA.
+            var lFilterFrame := ^NativeUInt(rtl.PDISPATCHER_CONTEXT_ARM64EC(dispatcher)^.NonVolatileRegisters)[10];
+            if (cond = nil) or (cond(^Void(lFilterFrame))) then begin
+              result := 0;
+              CallCatch(tb, ht, arec, EstablisherFrame, context, dispatcher, exo);
+            end;
             {$ELSE}
             // localrecover uses the parent frame register. The exception context
             // still describes the throw site, not this handler's parent frame.
