@@ -6,6 +6,66 @@ uses
   Foundation;
 
 type
+  // The Swift continuation may run after the caller has returned or before
+  // Await installs its continuation. TaskCompletionSource covers both orders.
+  // Boehm keeps the rooted buffer and its result field at stable addresses.
+  [Used]
+  SwiftTaskAwaiter<T> = public class(IAwaitCompletion)
+  private
+    fNext: IAwaitCompletion;
+    fSource: TaskCompletionSource<T> := new TaskCompletionSource<T>();
+    fStorage: T;
+    fContext: array of IntPtr;
+  public
+    class method Start(aWords: Integer): SwiftTaskAwaiter<T>;
+    begin
+      result := new SwiftTaskAwaiter<T>;
+      result.fContext := new IntPtr[aWords];
+      result.fContext[0] := IntPtr(@result.fStorage);
+      ForeignBoehmGC.AddRef(result);
+    end;
+
+    class method Context(aOwner: SwiftTaskAwaiter<T>): ^Void;
+    begin
+      exit @aOwner.fContext[0];
+    end;
+
+    // The Swift worker owns the root until it has delivered one result.
+    // Do not let an exception cross the Swift continuation boundary.
+    class method Complete(aOwner: SwiftTaskAwaiter<T>; aError: NSException);
+    begin
+      Utilities.RegisterThread;
+      try
+        if aError <> nil then
+          aOwner.fSource.SetException(Exception(IslandWrappedCocoaObject.FromValue(aError)))
+        else
+          aOwner.fSource.SetResult(aOwner.fStorage);
+      finally
+        ForeignBoehmGC.Release(aOwner);
+        Utilities.UnregisterThread;
+      end;
+    end;
+
+    method &Await(aCompletion: IAwaitCompletion): Boolean;
+    begin
+      // Island passes the completed object back to MoveNext. The generated
+      // state machine expects this awaiter, not the internal Task<T>.
+      fNext := aCompletion;
+      if fSource.Task.Await(self) then exit true;
+      fNext := nil;
+      exit false;
+    end;
+
+    method moveNext(aState: Object);
+    begin
+      var next := fNext;
+      fNext := nil;
+      next.moveNext(self);
+    end;
+
+    property &Result: T read fSource.Task.Result;
+  end;
+
   SwiftTaskErrors = public static class
   public
     // A throwing entry transfers one owned Swift Error to the runtime.
