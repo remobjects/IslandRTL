@@ -6,6 +6,72 @@ uses
   Foundation;
 
 type
+  SwiftTaskErrors = public static class
+  public
+    // A throwing entry transfers one owned Swift Error to the runtime.
+    // NSError is a native Swift error object on Darwin.
+    class method FromException(e: Exception): ^Void;
+    begin
+      var info := NSDictionary.dictionaryWithObject(CocoaString(e.Message)) forKey('NSLocalizedDescription');
+      var error := NSError.errorWithDomain('RemObjects.Elements.Island') code(1) userInfo(info);
+      exit ^Void(ObjcStrong.objc_retain(^IntPtr(@error)^));
+    end;
+  end;
+
+  // A Swift task is a single owned reference. Keep its native representation
+  // in the Island object so calls through Handle use the imported Task ABI.
+  // The operation has its own root because it can outlive the returned owner.
+  // The compiler emits calls to the public helpers after generic expansion.
+  [Used]
+  SwiftTaskHandle<TTask, T> = public class
+  private
+    fTask: TTask;
+  public
+    property Handle: ^TTask read @fTask;
+
+    finalizer;
+    begin
+      var handle := ^IntPtr(@fTask)^;
+      if handle <> 0 then SwiftStrong.swift_release(handle);
+    end;
+
+    // Called by the compiler after swift_task_create transfers its +1.
+    class method Adopt(aHandle: ^Void): SwiftTaskHandle<TTask,T>;
+    begin
+      result := new SwiftTaskHandle<TTask,T>;
+      ^^Void(@result.fTask)^ := aHandle;
+    end;
+
+    class method Capture(aOperation: Func<T>): ^Void;
+    begin
+      if aOperation = nil then raise new ArgumentNullException('operation');
+      ForeignBoehmGC.AddRef(aOperation);
+      exit InternalCalls.Cast(aOperation);
+    end;
+
+    // Swift supplies uninitialized result storage. Only scalar successes are
+    // enabled by the compiler. Never unwind an Island exception through Swift.
+    class method Execute(aContext, aResult: ^Void; aThrows: Boolean): ^Void;
+    begin
+      Utilities.RegisterThread;
+      var operation := InternalCalls.Cast<Func<T>>(aContext);
+      try
+        try
+          ^T(aResult)^ := operation();
+          result := nil;
+        except
+          on e: Exception do begin
+            if not aThrows then rtl.abort();
+            result := SwiftTaskErrors.FromException(e);
+          end;
+        end;
+      finally
+        ForeignBoehmGC.Release(operation);
+        Utilities.UnregisterThread;
+      end;
+    end;
+  end;
+
   {$IF not WATCHOS and not TVOS}
   SwiftWrappedCocoaObject = public class(SwiftObject/*, Swift.CustomStringConvertible, Swift.Hashable, Swift.Equatable*/)
   private
