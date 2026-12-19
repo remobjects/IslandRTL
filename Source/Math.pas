@@ -14,7 +14,8 @@ interface
 // You MUST keep this up to date with Elements' IslandOutput.pas, ShouldUseVectorMathLib()
 
 // Check same conditions as Math.pas - must be kept in sync!
-{$IF WINDOWS OR (DARWIN AND MACOS) OR (LINUX AND (X86_64 OR ARM64))}
+// Catalyst also defines MACOS, but the Darwin SLEEF archive targets native macOS only.
+{$IF WINDOWS OR (DARWIN AND MACOS AND NOT MACCATALYST) OR (LINUX AND (X86_64 OR ARM64))}
   {$IFNDEF PUREPASCAL}
     {$DEFINE USE_LLVM_MATH_VECTORLIB}  // Uses SLEEF library with LLVM vectorization
   {$ENDIF}
