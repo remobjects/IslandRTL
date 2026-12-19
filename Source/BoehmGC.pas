@@ -332,16 +332,40 @@ type
       fSharedMemory.unsetfinalizer(InternalCalls.Cast(o));
     end;
     {$IFDEF DARWIN}
+    // A Swift worker can enter Island repeatedly, including inside another
+    // callback. Only the outermost scope that registered it may detach it.
     [ThreadLocal]
-    class var Registered: Boolean;
+    class var fRegistrationDepth: Integer;
+    [ThreadLocal]
+    class var fOwnsRegistration: Boolean;
+    [ThreadLocal]
+    class var fHasExitHandler: Boolean;
 
-    class var fRegistered: Boolean;
+    // Allocation can register a foreign thread before any explicit scope.
+    // Keep that registration until thread exit, even if callbacks nest later.
     class method ThreadDied(arg: ^Void);
     begin
-      if fRegistered then begin
-        fRegistered := false;
-        UnregisterThread;
+      if fOwnsRegistration and (fSharedMemory.unregister <> nil) then begin
+        fOwnsRegistration := false;
+        fRegistrationDepth := 0;
+        fSharedMemory.unregister();
       end;
+    end;
+
+    class method EnterDarwinThread;
+    begin
+      if fRegistrationDepth = 0 then begin
+        // GC_DUPLICATE includes the main thread and threads registered
+        // outside this module. Their owner remains responsible for cleanup.
+        var lStatus := fSharedMemory.register();
+        if (lStatus <> 0) and (lStatus <> 1) then exit;
+        fOwnsRegistration := lStatus = 0;
+        if fOwnsRegistration and not fHasExitHandler then begin
+          _tlv_atexit(@ThreadDied, nil);
+          fHasExitHandler := true;
+        end;
+      end;
+      inc(fRegistrationDepth);
     end;
     {$ENDIF}
     {$IFDEF WINDOWS}
@@ -376,11 +400,6 @@ type
 
     class method GC_my_register_my_thread: Integer;
     begin
-      {$IFDEF DARWIN}
-      if Registered then exit;
-      Registered := true;
-      _tlv_atexit(@ThreadDied, nil);
-      {$ENDIF}
       {$IFNDEF WEBASSEMBLY}
       {$IFDEF WINDOWS}
       var sb: GC_stack_base;
@@ -413,6 +432,8 @@ type
       if fLoaded = 0 then LoadGC;
       {$IFDEF WINDOWS}
       RegisterCurrentThread(false);
+      {$ELSEIF DARWIN}
+      EnterDarwinThread;
       {$ELSE}
       fSharedMemory.register();
       {$ENDIF}
@@ -427,6 +448,11 @@ type
       if fThreadRegistrationState <> ThreadRegisteredByOwner then
         exit;
       fThreadRegistrationState := ThreadNotChecked;
+      {$ELSEIF DARWIN}
+      if fRegistrationDepth = 0 then exit;
+      dec(fRegistrationDepth);
+      if (fRegistrationDepth <> 0) or not fOwnsRegistration then exit;
+      fOwnsRegistration := false;
       {$ENDIF}
       fSharedMemory.unregister;
     end;
@@ -443,7 +469,7 @@ type
       RegisterCurrentThread(true);
       {$ENDIF}
       {$IFDEF DARWIN}
-      if not Registered then GC_my_register_my_thread;
+      if fRegistrationDepth = 0 then EnterDarwinThread;
       {$ENDIF}
       var lResult: IntPtr;
       var lTmp := fSharedMemory.malloc(aSize);
