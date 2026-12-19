@@ -163,6 +163,33 @@ type
    // TODO: some form of list of completions, anything waiting can create a lock, add itself to the list
   Task = public class
   assembly
+    {$IF DARWIN}
+    // The compiler connects only the current Swift operation. Keep the
+    // request across gaps between consecutive awaits on the same Island task.
+    fSwiftOperation: IntPtr;
+    fCancelRequested: Boolean;
+
+    [DelayLoadDllImport('/usr/lib/swift/libswift_Concurrency.dylib', 'swift_task_cancel')]
+    class method CancelSwiftTask(aTask: IntPtr); external;
+
+    method AttachSwiftOperation(aHandle: IntPtr);
+    begin
+      Utilities.SpinLockEnter(var fLock);
+      fSwiftOperation := aHandle;
+      var requested := fCancelRequested;
+      Utilities.SpinLockExit(var fLock);
+      if requested then CancelSwiftTask(aHandle);
+    end;
+
+    method DetachSwiftOperation;
+    begin
+      Utilities.SpinLockEnter(var fLock);
+      var handle := fSwiftOperation;
+      fSwiftOperation := 0;
+      Utilities.SpinLockExit(var fLock);
+      if handle <> 0 then SwiftStrong.swift_release(handle);
+    end;
+    {$ENDIF}
     fState: TaskState;
     fLock: Integer;
     fCompletionList: TaskCompletion;
@@ -363,6 +390,31 @@ type
 
     property Exception: Exception read get_Exception;
     property IsFaulted: Boolean read fState = TaskState.Failed;
+    {$IF DARWIN}
+    // Cancellation is cooperative. The Swift continuation still owns
+    // completion and error delivery. It may run inline during cancellation,
+    // so take a temporary reference and call Swift outside the task lock.
+    method Cancel;
+    begin
+      Utilities.SpinLockEnter(var fLock);
+      if fCancelRequested or (fState in [TaskState.Completed, TaskState.Failed]) then begin
+        Utilities.SpinLockExit(var fLock);
+        exit;
+      end;
+      fCancelRequested := true;
+      var handle := fSwiftOperation;
+      if handle <> 0 then SwiftStrong.swift_retain(handle);
+      Utilities.SpinLockExit(var fLock);
+      if handle <> 0 then begin
+        try
+          CancelSwiftTask(handle);
+        finally
+          SwiftStrong.swift_release(handle);
+        end;
+      end;
+    end;
+    {$ENDIF}
+
     property IsCompleted: Boolean read fState = TaskState.Completed;
     property IsStarted: Boolean read fState = TaskState.Started;
     property State: TaskState read fState;

@@ -16,6 +16,8 @@ type
     fSource: TaskCompletionSource<T> := new TaskCompletionSource<T>();
     fStorage: T;
     fContext: array of IntPtr;
+    fOperation: IntPtr;
+    fCaller: Task;
   public
     class method Start(aWords: Integer): SwiftTaskAwaiter<T>;
     begin
@@ -46,6 +48,37 @@ type
       end;
     end;
 
+    // Adopt the +1 returned by swift_task_create before exposing the
+    // awaiter. Swift can complete before the compiler installs the caller.
+    class method AdoptOperation(aOwner: SwiftTaskAwaiter<T>; aHandle: ^Void);
+    begin
+      aOwner.fOperation := IntPtr(aHandle);
+    end;
+
+    method BindCancellation(aCaller: Task): SwiftTaskAwaiter<T>;
+    begin
+      if fOperation <> 0 then begin
+        fCaller := aCaller;
+        fCaller.AttachSwiftOperation(fOperation);
+        fOperation := 0;
+      end;
+      exit self;
+    end;
+
+    // Clear the current operation before MoveNext installs a subsequent one.
+    // This also covers completion before Await registered its callback.
+    method DetachOperation;
+    begin
+      if fCaller <> nil then begin
+        fCaller.DetachSwiftOperation;
+        fCaller := nil;
+      end
+      else if fOperation <> 0 then begin
+        SwiftStrong.swift_release(fOperation);
+        fOperation := 0;
+      end;
+    end;
+
     method &Await(aCompletion: IAwaitCompletion): Boolean;
     begin
       // Island passes the completed object back to MoveNext. The generated
@@ -53,6 +86,7 @@ type
       fNext := aCompletion;
       if fSource.Task.Await(self) then exit true;
       fNext := nil;
+      DetachOperation;
       exit false;
     end;
 
@@ -60,6 +94,7 @@ type
     begin
       var next := fNext;
       fNext := nil;
+      DetachOperation;
       next.moveNext(self);
     end;
 
