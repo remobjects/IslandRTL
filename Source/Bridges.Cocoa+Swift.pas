@@ -66,6 +66,26 @@ type
     property &Result: T read fSource.Task.Result;
   end;
 
+  // The String stream yields cumulative snapshots. Copy the Swift text
+  // before releasing the optional snapshot box. A nil snapshot marks EOF,
+  // which differs from a snapshot containing an empty string.
+  [Used]
+  SwiftResponseSnapshot = public sealed class
+  private
+    constructor(aContent: String);
+    begin
+      content := aContent;
+    end;
+  public
+    property content: String; readonly;
+
+    class method FromContent(aText: ^SwiftString): SwiftResponseSnapshot;
+    begin
+      if aText = nil then exit nil;
+      exit new SwiftResponseSnapshot(aText^.ToString);
+    end;
+  end;
+
   SwiftTaskErrors = public static class
   public
     // A throwing entry transfers one owned Swift Error to the runtime.
