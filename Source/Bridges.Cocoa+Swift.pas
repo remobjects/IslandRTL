@@ -129,7 +129,92 @@ type
     begin
       var info := NSDictionary.dictionaryWithObject(CocoaString(e.Message)) forKey('NSLocalizedDescription');
       var error := NSError.errorWithDomain('RemObjects.Elements.Island') code(1) userInfo(info);
-      exit ^Void(ObjcStrong.objc_retain(^IntPtr(@error)^));
+      // Take the +1 while the strong local is still alive. In an inlined
+      // exit expression its cleanup could clear the slot before objc_retain.
+      result := ^Void(ObjcStrong.objc_retain(^IntPtr(@error)^));
+    end;
+  end;
+
+  SwiftContinuation = public static class
+  public
+    [DelayLoadDllImport('/usr/lib/swift/libswift_Concurrency.dylib', 'swift_continuation_throwingResume')]
+    class method Resume(aContinuation: ^Void); external;
+
+    [DelayLoadDllImport('/usr/lib/swift/libswift_Concurrency.dylib', 'swift_continuation_throwingResumeWithError')]
+    class method Fail(aContinuation, aError: ^Void); external;
+
+  end;
+
+  // A single-use Swift async closure owns its Island capture until the
+  // returned task completes. The Swift continuation keeps the indirect
+  // result buffer alive even after the worker has returned to the pool.
+  [Used]
+  SwiftAsyncClosure<T> = public sealed class(IAwaitCompletion)
+  private
+    fOperation: Func<Task<T>>;
+    fPending: Task<T>;
+    fResult: ^Void;
+    fContinuation: ^Void;
+    fThrows: Boolean;
+
+    // Resume can immediately free Swift's frame. Write the value before
+    // signalling and never unwind an Island exception through Swift.
+    method Finish(aError: Exception);
+    begin
+      try
+        if (aError = nil) and fPending.IsFaulted then aError := fPending.Exception;
+        if aError = nil then begin
+          ^T(fResult)^ := fPending.Result;
+          SwiftContinuation.Resume(fContinuation);
+        end
+        else if fThrows then
+          SwiftContinuation.Fail(fContinuation, SwiftTaskErrors.FromException(aError))
+        else
+          rtl.abort();
+      finally
+        ForeignBoehmGC.Release(self);
+      end;
+    end;
+
+  public
+    class method Capture(aOperation: Func<Task<T>>): ^Void;
+    begin
+      if aOperation = nil then raise new ArgumentNullException('operation');
+      var owner := new SwiftAsyncClosure<T>;
+      owner.fOperation := aOperation;
+      ForeignBoehmGC.AddRef(owner);
+      exit InternalCalls.Cast(owner);
+    end;
+
+    // IntAwait atomically chooses inline completion or a single callback.
+    // Do not capture an Island synchronization context on a Swift worker.
+    class method Start(aContext, aResult, aContinuation: ^Void; aThrows: Boolean);
+    begin
+      Utilities.RegisterThread;
+      try
+        var owner := InternalCalls.Cast<SwiftAsyncClosure<T>>(aContext);
+        owner.fContinuation := aContinuation;
+        owner.fResult := aResult;
+        owner.fThrows := aThrows;
+        try
+          owner.fPending := owner.fOperation();
+          if owner.fPending = nil then raise new Exception('Swift async closure returned a nil task');
+          if owner.fPending.IntAwait(owner, false) then exit;
+        except
+          on e: Exception do begin
+            owner.Finish(e);
+            exit;
+          end;
+        end;
+        owner.Finish(nil);
+      finally
+        Utilities.UnregisterThread;
+      end;
+    end;
+
+    method moveNext(aState: Object);
+    begin
+      Finish(nil);
     end;
   end;
 
@@ -155,6 +240,18 @@ type
     begin
       result := new SwiftTaskHandle<TTask,T>;
       ^^Void(@result.fTask)^ := aHandle;
+    end;
+
+    // Keep the adapter reachable during generic expansion. Island emits
+    // calls to these helpers after closing the handle over the result type.
+    class method CaptureAsync(aOperation: Func<Task<T>>): ^Void;
+    begin
+      exit SwiftAsyncClosure<T>.Capture(aOperation);
+    end;
+
+    class method StartAsync(aContext, aResult, aContinuation: ^Void; aThrows: Boolean);
+    begin
+      SwiftAsyncClosure<T>.Start(aContext, aResult, aContinuation, aThrows);
     end;
 
     class method Capture(aOperation: Func<T>): ^Void;
