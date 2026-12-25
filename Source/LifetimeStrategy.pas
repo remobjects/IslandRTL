@@ -125,11 +125,7 @@ type
     
     finalizer;
     begin
-      var lValue := InternalCalls.Exchange(var fValue, 0);
-      if lValue = 0 then exit;
-      var p := InternalCalls.Decrement(var ^IntPtr(lValue)[-1]);
-      if p = 1 then 
-        FreeObject(lValue);    
+      Release(var self);
     end;
 
     class method Init(var Dest: RC); empty;
@@ -140,7 +136,7 @@ type
       if lValue = 0 then exit;
       var p := InternalCalls.Decrement(var ^IntPtr(lValue)[-1]);
       if p = 1 then 
-        FreeObject(p);
+        FreeObject(lValue);
     end;
     
     class method FreeObject(aObj: IntPtr); private;
