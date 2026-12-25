@@ -1,0 +1,16 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" DefaultTargets="Build" ToolsVersion="4.0">
+  <PropertyGroup>
+    <ProjectGuid>{BF28DDF7-845B-43CC-B272-729534375C0B}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <AssemblyName>DelayedAllocation</AssemblyName>
+    <Configuration>Release</Configuration>
+    <Architecture>i386</Architecture>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="gc" />
+    <Reference Include="rtl" />
+    <Reference Include="Island" />
+    <Compile Include="Probe.pas" />
+  </ItemGroup>
+  <Import Project="$(MSBuildExtensionsPath)\RemObjects Software\Elements\RemObjects.Elements.Island.Windows.targets" />
+</Project>
