@@ -3,6 +3,7 @@
 // Positive guard: a rejected where filter must propagate to an outer handler instead of looping in the unwinder.
 // Positive guard: an incompatible interface catch must propagate the original exception.
 // Positive guard: propagation through an enclosing finally block must run that block exactly once.
+// A typed catch must compare the full names of distinct type records from different modules.
 namespace RemObjects.Elements.Island.Tests;
 
 uses
@@ -54,6 +55,23 @@ type
     end;
 
   public
+    method ExceptionTypeMatchesAcrossModules;
+    begin
+      // A library can emit a second copy of the same type information.
+      var lException := new Exception('type check');
+      var lCopy := ^^IslandTypeInfo(InternalCalls.Cast(lException))^^;
+      Assert.IsTrue(assigned(Utilities.IsInstance(lException, @lCopy)));
+
+      // Keep both hashes and the first byte identical. Only the name differs.
+      var lExt := lCopy.Ext^;
+      var lPrefix: array [0..1] of AnsiChar;
+      lPrefix[0] := lExt.Name^;
+      lPrefix[1] := #0;
+      lExt.Name := @lPrefix[0];
+      lCopy.Ext := @lExt;
+      Assert.IsFalse(assigned(Utilities.IsInstance(lException, @lCopy)));
+    end;
+
     // Positive guard: localrecover must use this method's frame, not the throw
     // site's exception context, for both the catch object and captured locals.
     method AcceptedFilterReadsParentLocals;

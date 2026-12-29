@@ -48,6 +48,8 @@ type
       loop begin
         if aLeft^ <> aRight^ then exit false;
         if aLeft^ = #0 then exit true;
+        inc(aLeft);
+        inc(aRight);
       end;
     end;
 
