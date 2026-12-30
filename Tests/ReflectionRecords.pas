@@ -1,13 +1,13 @@
 ﻿// Negative regression guards: MethodInfo.Invoke passed the address of the boxed object
 // instead of a record's contents, and read a returned record as an object reference. The
-// method received wrong values or the program crashed. Every record shape here uses
+// method received wrong values or the program crashed; x86 raised an assertion. Every record shape here uses
 // different registers on some target. Each one is checked as the first argument, after the
 // registers are used up, as a result, and with Self, against the same direct call.
 namespace Island.Tests.Shared;
 
 uses RemObjects.Elements.EUnit;
 
-{$IF (X86_64 OR __x86_64__ OR ARM64) AND NOT ANDROID}
+{$IF (X86_64 OR __x86_64__ OR ARM64 OR i386) AND NOT ANDROID}
 type
   RecordColor = public enum (Red, Green, Blue);
 
@@ -517,6 +517,15 @@ type
     end;
   end;
 
+  {$IF i386}
+  RecordPointerField = public record
+  public
+    A: ^Int32;
+    B: Int32;
+    C: array[0..2] of Byte;
+  end;
+  {$ENDIF}
+
   ReflectionRecordCalls = public static class
   public
     class method Find(aType: &Type; aName: String): MethodInfo;
@@ -875,6 +884,26 @@ type
       Assert.AreEqual(lSwapped[0], 'four');
       Assert.AreEqual(lSwapped[1], 4);
     end;
+
+    {$IF i386}
+    [Used, DisableInlining]
+    class method ReadPointer(aFirst: Int32; aValue: RecordPointerField; aLast: Int32): Int32;
+    begin
+      exit aFirst + aValue.A^ + aValue.B + aValue.C[2] + aLast;
+    end;
+
+    // Positive guard: reflection does not know the types of pointer and static array fields.
+    // On x86 they do not change how the record is passed, so the call must still work.
+    method FieldsWithoutTypeInformation;
+    begin
+      var lNumber: Int32 := 20;
+      var lValue: RecordPointerField;
+      lValue.A := @lNumber;
+      lValue.B := 300;
+      lValue.C[2] := 4;
+      Assert.AreEqual(Int32(Call('ReadPointer', [1000, lValue, 50000])), 51324);
+    end;
+    {$ENDIF}
 
     // Negative guard: reject a value of another type before the method runs, instead of
     // reading it as if it were the record.

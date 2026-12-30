@@ -17,6 +17,7 @@ type
     fStack: array of Byte;
     fCallData: X86CallData;
     fVarData: array of Object;
+    fCopies: ^Byte;
 
     [CallingConvention(CallingConvention.Stdcall)]
     [InlineAsm("
@@ -81,6 +82,24 @@ type
       PushBefore(@i, 4);
     end;
 
+    // The method may change its copy, so do not pass the caller's box. As in a direct
+    // call, only the bytes are copied: the box still owns what the record refers to.
+    method PushRecord(aVal: Object; aParamType: &Type);
+    begin
+      var lContents := FFIRecord.Contents(aVal, aParamType);
+      var lSize := aParamType.SizeOfType;
+      if new FFIRecord(aParamType, 0, false).ByAddress then begin
+        ExternalCalls.memcpy(fCopies, lContents, lSize);
+        PushU32(UInt32(fCopies));
+        fCopies := fCopies + ((lSize + 15) and not 15);
+        exit;
+      end;
+      // The stack grows in steps of four bytes.
+      var lStack := new array of Byte((lSize + 3) and not 3);
+      ExternalCalls.memcpy(@lStack[0], lContents, lSize);
+      PushBefore(@lStack[0], length(lStack));
+    end;
+
     method PushParameter(aVal: Object; aParamIndex: Integer; aParamType: &Type; aMode: ArgumentMode);
     begin
       if aMode in [ArgumentMode.Out, ArgumentMode.Var] then begin
@@ -95,7 +114,9 @@ type
           fVarData[aParamIndex] := aVal;
           PushU32(UInt32(@fVarData[aParamIndex]));
         end;
-      end else begin
+      end else if FFIRecord.IsRecord(aParamType) then
+        PushRecord(aVal, aParamType)
+      else begin
         case TypeCodes(aParamType.Code) of
           TypeCodes.Void: assert(false);
           TypeCodes.Boolean: PushU32(UInt32(Boolean(aVal)));
@@ -115,16 +136,14 @@ type
           TypeCodes.UIntPtr: PushU32(NativeUInt(aVal));
         else
           if aParamType.IsEnum then begin
-            if aParamType.Constants.FirstOrDefault().Type.Code = TypeCodes.Int32 then
-              PushU32(UInt32(Int32(aVal)))
+            var lValue := FFIRecord.EnumValue(aVal, aParamType);
+            if aParamType.SizeOfType <= 4 then
+              PushU32(UInt32(lValue))
             else
-              PushU64(UInt64(Int64(aVal)));
+              PushU64(lValue);
           end
-          else begin
-          // TODO: add record support
-            assert(not aParamType.IsValueType);
+          else
             PushU32(UInt32(InternalCalls.Cast(aVal)));
-          end;
         end;
       end;
     end;
@@ -142,6 +161,18 @@ type
         if aAddress = nil then raise new ArgumentException('Address'); // need address
         var lInst := new FFI;
         lInst.fStack := [];
+        var lCopySpace := FFIRecord.CopySpace(aParameterTypes, aParameterFlags);
+        if lCopySpace > 0 then
+          lInst.fCopies := ^Byte(InternalCalls.Alloca(lCopySpace));
+        var lRecordResult: FFIRecord;
+        var lResultBox: Object;
+        if FFIRecord.IsRecord(aResultType) then begin
+          lRecordResult := new FFIRecord(aResultType, 0, true);
+          if lRecordResult.ByAddress then begin
+            lResultBox := FFIRecord.NewBox(aResultType);
+            lInst.PushU32(UInt32(FFIRecord.Contents(lResultBox, aResultType)));
+          end;
+        end;
         for I: Integer := 0 to length(aParams) - 1 do begin
           if (lInst.fVarData = nil) and (aParameterFlags[I] in [ArgumentMode.Var, ArgumentMode.Out]) then lInst.fVarData := new Object[length(aParams)];
           lInst.PushParameter(aParams[I], I, aParameterTypes[I], aParameterFlags[I]);
@@ -161,6 +192,25 @@ type
           end;
         end;
 
+        if assigned(lResultBox) then
+          exit lResultBox;
+        // Small records and enums use EAX and EDX, which are stored next to each other.
+        var lIntegers: UInt64;
+        ExternalCalls.memcpy(@lIntegers, @lInst.fCallData.EAX, 8);
+        if assigned(lRecordResult) then begin
+          // The processor returns a Single as a wider number: convert it back.
+          var lFloat: UInt64;
+          if aResultType.SizeOfType <= 4 then
+            ^Single(@lFloat)^ := Single(lInst.fCallData.FloatReturn)
+          else
+            ^Double(@lFloat)^ := lInst.fCallData.FloatReturn;
+          exit lRecordResult.BoxResult([lIntegers], [lFloat]);
+        end;
+        if assigned(aResultType) and aResultType.IsEnum then begin
+          result := FFIRecord.NewBox(aResultType);
+          ExternalCalls.memcpy(FFIRecord.Contents(result, aResultType), @lIntegers, aResultType.SizeOfType);
+          exit;
+        end;
         if assigned(aResultType) then begin
           case aResultType.Code of
             TypeCodes.Single: exit Single(lInst.fCallData.FloatReturn);

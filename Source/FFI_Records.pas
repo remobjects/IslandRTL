@@ -1,6 +1,6 @@
 ﻿namespace RemObjects.Elements.System;
 
-{$IF (X86_64 OR __x86_64__ OR ARM64) AND NOT (WINDOWS AND ARM64)}
+{$IF (X86_64 OR __x86_64__ OR ARM64 OR i386) AND NOT (WINDOWS AND ARM64)}
 type
   // Eight bytes or less of a record that travel in one register or stack slot.
   FFIRecordPart = assembly record
@@ -11,8 +11,8 @@ type
 
   // MethodInfo.Invoke receives records boxed, but a method expects their contents:
   // in registers when the record is small, or as the address of a copy. This class
-  // tells which, for the x64 and POSIX ARM64 bridges. The rules must stay equal to
-  // X86_64ABI and AARCH64ABI in the compiler (BaseABI.pas), including their order,
+  // tells which, for the x86, x64 and POSIX ARM64 bridges. The rules must stay equal to
+  // I386ABI, X86_64ABI and AARCH64ABI in the compiler (BaseABI.pas), including their order,
   // because the invoked method was compiled with those. Windows ARM64 has its own
   // implementation in Windows_FFI_arm64.pas.
   FFIRecord = assembly class
@@ -51,7 +51,7 @@ type
       exit assigned(aType) and (aType.Code in [TypeCodes.Single, TypeCodes.Double]);
     end;
 
-    {$IF ARM64}
+    {$IF ARM64 OR i386}
     class method SameType(a, b: &Type): Boolean;
     begin
       exit assigned(a) and assigned(b) and (ScalarType(a) = ScalarType(b));
@@ -68,7 +68,39 @@ type
         else typeOf(Int64);
       end;
     end;
+    {$ENDIF}
 
+    {$IF i386}
+    // x86 has no registers for parameters. A record's bytes go on the stack, unless all its
+    // fields share a type other than those listed below: then its address does.
+    method Classify(aIndex: Integer; aIsResult: Boolean);
+    begin
+      var lSize := fType.SizeOfType;
+      var lShared: &Type;
+      var lHasRecord := false;
+      var lFirst := true;
+      for each lField in InstanceFields(fType) do begin
+        lHasRecord := IsRecord(lField.Type);
+        if lHasRecord then
+          break;
+        if lFirst then
+          lShared := lField.Type
+        else if not SameType(lShared, lField.Type) then
+          lShared := nil;
+        lFirst := false;
+      end;
+      var lCode := if assigned(lShared) then ScalarType(lShared).Code else TypeCodes.None;
+      if aIsResult then begin
+        if lSize <= 8 then
+          Add(0, lSize, ((lSize <= 4) and (lCode = TypeCodes.Single)) or ((lSize > 4) and (lCode = TypeCodes.Double)));
+      end
+      else if fType = typeOf(Guid) then
+        exit // The compiler always passes a Guid by address.
+      else if (lSize > 16) or lHasRecord or not assigned(lShared) or
+        (lCode in [TypeCodes.Single, TypeCodes.Double, TypeCodes.Int32, TypeCodes.UInt32, TypeCodes.Int64, TypeCodes.UInt64]) then
+        Add(0, lSize, false);
+    end;
+    {$ELSEIF ARM64}
     // Same as StructInfo in BaseABI.pas: the type shared by all fields, or nil. A
     // nested record contributes its own shared type and does not count as the first
     // field. That is how the compiler decides, also where C compilers differ.
