@@ -194,7 +194,7 @@ type
 
         if assigned(lResultBox) then
           exit lResultBox;
-        // Small records and enums use EAX and EDX, which are stored next to each other.
+        // 64-bit integers, small records and enums use EAX and EDX, which are stored next to each other.
         var lIntegers: UInt64;
         ExternalCalls.memcpy(@lIntegers, @lInst.fCallData.EAX, 8);
         if assigned(lRecordResult) then begin
@@ -226,8 +226,8 @@ type
             TypeCodes.UInt32: exit UInt32(lInst.fCallData.EAX);
             TypeCodes.IntPtr: exit NativeInt(lInst.fCallData.EAX);
             TypeCodes.UIntPtr: exit NativeUInt(lInst.fCallData.EAX);
-            TypeCodes.Int64: exit Int64(UInt64(lInst.fCallData.EAX) or UInt64(lInst.fCallData.EDX) shl 32);
-            TypeCodes.UInt64:exit UInt64(lInst.fCallData.EAX) or UInt64(lInst.fCallData.EDX) shl 32;
+            TypeCodes.Int64: exit Int64(lIntegers);
+            TypeCodes.UInt64: exit lIntegers;
           else
             exit InternalCalls.Cast<Object>(^Void(lInst.fCallData.EAX));
           end;

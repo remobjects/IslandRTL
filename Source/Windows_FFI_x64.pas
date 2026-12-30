@@ -169,8 +169,10 @@ type
         2: begin inc(fRegUsage); fCallData.SingleBits := fCallData.SingleBits or 4; fCallData._XMM2:=data; end;
         3: begin inc(fRegUsage); fCallData.SingleBits := fCallData.SingleBits or 8; fCallData._XMM3:=data; end;
       else
-        var temp: Double := Double(data);
-        PushBefore(@temp,8);
+        // A Single uses the first four bytes of its eight-byte stack slot. The method reads
+        // them as they are: nothing converts them back from Double, unlike the registers.
+        var lSlot: UInt64 := ^UInt32(@data)^;
+        PushBefore(@lSlot, 8);
       end;
     end;
 
