@@ -69,6 +69,7 @@
     <Compile Include="Sequence.pas" />
     <Compile Include="Linq.pas" />
     <Compile Include="Dynamic.pas" />
+    <Compile Include="FFI_Records.pas" />
     <Compile Include="Span.pas" />
     <Compile Include="Set.pas" />
     <Compile Include="$(MSBuildThisFileDirectory)Encoding.pas" />

@@ -29,6 +29,8 @@ type
     fStack: array of Byte;
     fCallData: X64CallData;
     fVarData: array of Object;
+    fIndex: Integer;
+    fCopies: ^Byte;
     fRegUsage: Byte;
     f_XMM0: Double;
     f_RAX: NativeUInt;
@@ -100,6 +102,10 @@ type
       movq (%r12), %rax
       callq *%rax
       movq %r14, %rsp
+          // a record result can use rdx and xmm1 too
+      movq 24(%r12), %rcx
+      movq %rdx, 8(%rcx)
+      movsd %xmm1, 32(%rcx)
           // copy result back
       movq  8(%r12), %rdx    //mov RDX, [rbp-16]
       movq %rax,(%rdx)         //mov [RDX], RAX
@@ -168,8 +174,36 @@ type
       end;
     end;
 
+    // The method may change its copy, so do not pass the caller's box. As in a direct
+    // call, only the bytes are copied: the box still owns what the record refers to.
+    method StoreRecord(aParam: Object; aParamType: &Type);
+    begin
+      var lContents := FFIRecord.Contents(aParam, aParamType);
+      var lRecord := new FFIRecord(aParamType, fIndex, false);
+      inc(fIndex, lRecord.ParameterCount);
+      if lRecord.ByAddress then begin
+        var lSize := aParamType.SizeOfType;
+        ExternalCalls.memcpy(fCopies, lContents, lSize);
+        StoreReg(UInt64(fCopies));
+        fCopies := fCopies + ((lSize + 15) and not 15);
+        exit;
+      end;
+      for each lPart in lRecord.Parts do begin
+        var lBits := FFIRecord.Read(lContents, lPart);
+        if lPart.IsFloat then
+          StoreRegDouble(^Double(@lBits)^)
+        else
+          StoreReg(lBits);
+      end;
+    end;
+
     method GetPtr64(aParamIndex: Integer; aParam: Object; aParamMode: ArgumentMode;aParamType: &Type);
     begin
+      if (aParamMode not in [ArgumentMode.Out, ArgumentMode.Var]) and FFIRecord.IsRecord(aParamType) then begin
+        StoreRecord(aParam, aParamType);
+        exit;
+      end;
+      inc(fIndex);
       if aParamMode in [ArgumentMode.Out, ArgumentMode.Var] then begin
         //StoreReg(NativeUInt(@aParam));
         if aParamType.IsValueType then begin
@@ -200,28 +234,10 @@ type
           TypeCodes.IntPtr:   StoreReg(UInt64(NativeInt(aParam)));
           TypeCodes.UIntPtr:  StoreReg(UInt64(NativeUInt(aParam)));
         else
-          if aParamType.IsEnum then begin
-            if aParamType.Constants.FirstOrDefault().Type.Code = TypeCodes.Int32 then
-              StoreReg(UInt64(Int32(aParam)))
-            else
-              StoreReg(UInt64(Int64(aParam)));
-          end
+          if aParamType.IsEnum then
+            StoreReg(FFIRecord.EnumValue(aParam, aParamType))
           else
             StoreReg(UInt64(InternalCalls.Cast(aParam)));
-    //        // records
-    //        // https://msdn.microsoft.com/en-us/library/zthk2dkh.aspx :
-    //        // Structs/unions of size 8, 16, 32, or 64 bits and __m64 are passed as if they were integers of the same size.
-    //        // Structs/unions other than these sizes are passed as a pointer to memory allocated by the caller.
-    //        case sizeOf(aParam) of
-    //          1: StoreReg64(NativeUInt(Byte(aParam)));
-    //          2: StoreReg64(NativeUInt(UInt16(aParam)));
-    //          4: StoreReg64(NativeUInt(UInt32(aParam)));
-    //          8: StoreReg64(NativeUInt(aParam));
-    //        else
-    //          // pointer
-    //          StoreReg64(NativeUInt(@aParam));
-    //        end;
-    //      end;
         end;
     end;
 
@@ -244,6 +260,19 @@ type
         if assigned(aResultType) and (TypeCodes(aResultType.Code) = (TypeCodes.Single)) then begin
           lInst.fCallData.SingleBits  := lInst.fCallData.SingleBits or 256;
         end;
+        var lCopySpace := FFIRecord.CopySpace(aParameterTypes, aParameterFlags);
+        if lCopySpace > 0 then
+          lInst.fCopies := ^Byte((NativeUInt(InternalCalls.Alloca(lCopySpace + 15)) + 15) and not NativeUInt(15));
+        var lRecordResult: FFIRecord;
+        var lResultBox: Object;
+        if FFIRecord.IsRecord(aResultType) then begin
+          lRecordResult := new FFIRecord(aResultType, 0, true);
+          if lRecordResult.ByAddress then begin
+            lResultBox := FFIRecord.NewBox(aResultType);
+            lInst.StoreReg(UInt64(FFIRecord.Contents(lResultBox, aResultType)));
+            inc(lInst.fIndex);
+          end;
+        end;
         for I:Integer := 0 to length(aParams) - 1 do begin
           if (lInst.fVarData = nil) and (aParameterFlags[I] in [ArgumentMode.Var, ArgumentMode.Out]) then lInst.fVarData := new Object[length(aParams)];
           lInst.GetPtr64(I, aParams[I], aParameterFlags[I],  aParameterTypes[I]);
@@ -263,6 +292,15 @@ type
           end;
         end;
 
+        if assigned(lResultBox) then
+          exit lResultBox;
+        if assigned(lRecordResult) then
+          exit lRecordResult.BoxResult([lInst.f_RAX, lInst.fCallData._RDX], [^UInt64(@lInst.f_XMM0)^, ^UInt64(@lInst.fCallData._XMM1)^]);
+        if assigned(aResultType) and aResultType.IsEnum then begin
+          result := FFIRecord.NewBox(aResultType);
+          ExternalCalls.memcpy(FFIRecord.Contents(result, aResultType), @lInst.f_RAX, aResultType.SizeOfType);
+          exit;
+        end;
         if assigned(aResultType) then begin
           case (aResultType.Code) of
             TypeCodes.Single:   exit Single(lInst.f_XMM0);
